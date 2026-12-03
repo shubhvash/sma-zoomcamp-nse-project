@@ -1,0 +1,16 @@
+services:
+  pipeline:            # one-off: docker compose run --rm pipeline
+    build: .
+    command: ["uv", "run", "--no-sync", "sma-nse", "--regime", "download"]
+    volumes: ["./data:/app/data"]
+    profiles: ["pipeline"]
+  api:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["./data:/app/data"]
+  dashboard:
+    build: .
+    command: ["uv", "run", "--no-sync", "streamlit", "run", "app/dashboard.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    environment: ["API_URL=http://api:8000"]
+    ports: ["8501:8501"]
+    depends_on: [api]

@@ -1,0 +1,12 @@
+# data never goes to GitHub (see README for the Google Drive snapshot)
+data/
+*.parquet
+*.pt
+*.joblib
+# python / uv
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+.env
+.DS_Store
