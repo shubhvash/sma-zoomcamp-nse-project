@@ -43,20 +43,20 @@ def code(s):
 def end_to_end():
     cells = [
         md("""
-# NIFTY-50 weekly ML trading: end-to-end workflow
+# NIFTY 100 weekly ML trading: end-to-end workflow
 
 This notebook runs the whole system using only functions from `src/sma_nse/`
 (the same code the CLI `uv run sma-nse` and the cron job use):
 
-1. **Data**: Yahoo Finance + FRED + NSE delivery archive + NSE FII derivatives archive (incremental)
+1. **Data**: Hugging Face `tejhq/indian-markets` (NSE bhavcopy prices + delivery) + Yahoo Finance (indices) + FRED + NSE FII archive (all incremental)
 2. **Transform**: one combined table with ~300 features
 3. **Model**: tune and train DecisionTree, RandomForest, PyTorch MLP (or load saved models)
 4. **Predict**: probabilities for every (date, stock)
 5. **Simulate**: vector + exact simulations on the out-of-sample test period
 6. **Latest trades**: what to buy at the next NSE open
 
-Set `REGIME = "file"` to run only from parquet files on disk (fast, e.g. from the Google
-Drive snapshot), or `"download"` to fetch the newest data first.
+Set `REGIME = "file"` to run only from parquet files on disk (fast, no downloads), or
+`"download"` to fetch what is new first (first run ~6 min, later runs ~30 s).
 """),
         code(COLAB_SETUP),
         code('''
@@ -94,7 +94,7 @@ strat_metrics
 def research():
     cells = [
         md("""
-# Research notebook: NIFTY-50 weekly ML strategy
+# Research notebook: NIFTY 100 weekly ML strategy
 
 Results of the research behind the pipeline, run on the saved pipeline outputs
 (`uv run sma-nse` must have been run once). Sections:
@@ -128,9 +128,10 @@ pd.DataFrame({"feature_set": list(sets), "n": [len(v) for v in sets.values()],
               "examples": [", ".join(v[:5]) for v in sets.values()]})
 '''),
         md("""
-The NSE delivery table covers **all** NSE equities (EQ series) every trading day since 2015:
-that is the >1M-record raw dataset. It feeds per-stock features (NIFTY 50) and market-wide
-features (median delivery %, share of stocks with rising delivery).
+Stock prices and the NSE delivery table come from the Hugging Face dataset `tejhq/indian-markets`
+(official NSE bhavcopy, back-adjusted for splits/bonuses/dividends). The delivery table covers
+**all** NSE equities (EQ series) every trading day since 2015: the >1M-record raw dataset.
+It feeds per-stock features (NIFTY 100) and market-wide features (median delivery %, breadth).
 """),
         code("repo.nse_delivery.describe(include='all').T.head(6)"),
         md("## 2. EDA"),
@@ -142,7 +143,9 @@ plt.tight_layout()
 '''),
         code('''
 num = sets["NUMERICAL"]
-corr = feats[num + [C.TARGET_RETURN_COL]].corr(method="spearman")[C.TARGET_RETURN_COL].drop(C.TARGET_RETURN_COL)
+# Spearman = Pearson on ranks; corrwith avoids building the full 430x430 matrix
+ranks = feats[num + [C.TARGET_RETURN_COL]].rank()
+corr = ranks[num].corrwith(ranks[C.TARGET_RETURN_COL])
 top = corr.abs().sort_values(ascending=False).head(25).index
 corr[top].sort_values().plot.barh(figsize=(8, 8), title="Spearman correlation with 5-day forward return (top 25)");
 '''),
@@ -239,6 +242,21 @@ display(wrong.nsmallest(15, "growth_future_5d")[cols])
 right = pred[(pred.split == "test") & (pred[rule] == 1) & (pred[C.TARGET_COL] == 1)]
 pd.DataFrame({"wrong": wrong[cols[4:]].median(), "right": right[cols[4:]].median()})
 '''),
+        code('''
+# Why the signal precision does not translate into portfolio returns: signals cluster by day
+sig = pred[(pred.split == "test")].groupby("Date")[rule].sum()
+print(f"test days: {len(sig)}, days with >=1 signal: {(sig > 0).mean():.1%}, "
+      f"median signals on signal days: {sig[sig > 0].median():.0f}, max: {sig.max():.0f}")
+print(f"capacity: max {C.MAX_POSITIONS} positions, {C.MAX_NEW_PER_DAY} new per day -> share of signals that can be taken "
+      f"on signal days: {(np.minimum(sig[sig > 0], C.MAX_NEW_PER_DAY).sum() / sig.sum()):.1%}")
+fig, ax = plt.subplots(1, 2, figsize=(14, 4))
+sig.plot(ax=ax[0], title=f"{rule}: signals per day (test)")
+t = pred[(pred.split == "test") & (pred[rule] == 1) & pred[C.TARGET_COL].notna()].copy()
+t["day_signals"] = t.Date.map(sig)
+t["bucket"] = pd.cut(t.day_signals, [0, 2, 5, 10, 20, 100])
+t.groupby("bucket", observed=True)[C.TARGET_RETURN_COL].agg(lambda x: 100 * (x.mean() - 1)).plot.bar(
+    ax=ax[1], title="avg 5-day return (%) of a signal vs number of signals that day"); plt.tight_layout()
+'''),
         md("""
 ## 6. Findings and ideas
 
@@ -246,8 +264,8 @@ The cell below prints the key numbers from this run; the written discussion live
 (it is updated after each full re-run).
 
 Ideas for improvement:
-* **Universe**: today's NIFTY-50 constituents are used for the whole history (survivorship bias);
-  use historical constituent lists from niftyindices.com.
+* **Universe**: today's NIFTY 100 constituents are used for the whole history (survivorship bias);
+  the dataset's point-in-time liquidity universe (`universe/nse_liquid.parquet`) removes it.
 * **Features**: participant-wise open interest (client / DII / FII / Pro long-short) from the NSE
   archives, block and bulk deals, results calendar (earnings weeks), sector-relative delivery.
 * **Models**: rank/regression objectives (predict excess return) instead of a 0/1 target;

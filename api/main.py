@@ -16,8 +16,8 @@ from fastapi import FastAPI, HTTPException, Query
 
 from sma_nse import config as C
 
-app = FastAPI(title="NSE NIFTY-50 ML trading API", version="0.1.0",
-              description="Predictions, signals and backtest results of the weekly NIFTY-50 strategy.")
+app = FastAPI(title="NSE NIFTY 100 ML trading API", version="0.1.0",
+              description="Predictions, signals and backtest results of the weekly NIFTY 100 strategy.")
 
 _refresh_state = {"running": False, "started_at": None, "finished_at": None, "returncode": None}
 

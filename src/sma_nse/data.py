@@ -1,19 +1,20 @@
-"""Data ingestion: Yahoo Finance, FRED and two NSE archive datasets.
+"""Data ingestion: Hugging Face (NSE bhavcopy), Yahoo Finance, FRED, NSE FII archive.
 
 Every source is stored as one parquet table in ``data/raw`` and updated
-incrementally: on each run we only download what is newer than the last
-stored date (plus a small overlap to pick up late revisions).
+incrementally: on each run we only download what is new or changed.
 
 Sources
 -------
-1. Yahoo Finance  - daily OHLCV for NIFTY 50 stocks + indexes/FX/commodities
-2. FRED           - US rates and Indian CPI / 10Y yield (monthly)
-3. NSE delivery   - "Security-wise delivery position" (MTO_ddmmyyyy.DAT):
-                    traded qty, delivered qty and delivery % for *every*
-                    NSE equity, every trading day (>4M rows since 2015)
-4. NSE FII stats  - "FII derivatives statistics" (fii_stats_dd-Mon-yyyy.xls):
-                    foreign institutional buy/sell/open-interest in index and
-                    stock futures & options, every trading day
+1. Hugging Face ``tejhq/indian-markets`` (see hf.py)
+     - back-adjusted daily OHLCV for the NIFTY 100 stocks (official NSE bhavcopy)
+     - NSE delivery position: traded qty, delivered qty and delivery % for *every*
+       NSE equity, every trading day (~5M rows since 2015)
+2. Yahoo Finance - 19 NSE indices (NIFTY 50, Bank, India VIX, sector and size
+                   indices) + global series (S&P 500, VIX, USD/INR, Brent, gold)
+3. FRED          - US rates and India 10Y yield (monthly)
+4. NSE archive   - "FII derivatives statistics" (fii_stats_dd-Mon-yyyy.xls):
+                   foreign institutional buy/sell/open-interest in index and
+                   stock futures & options, every trading day
 """
 from __future__ import annotations
 
@@ -28,12 +29,13 @@ import yfinance as yf
 from tqdm import tqdm
 
 from . import config as C
+from . import hf
 
 # Columns that we keep for every price row
 PRICE_COLS = ["Date", "Ticker", "Open", "High", "Low", "Close", "Adj Close", "Volume"]
 
-# Static fallback (NIFTY 50 as of late 2026) in case niftyindices.com is down
-_FALLBACK_NIFTY50 = (
+# Static fallback (NIFTY 50 as of late 2026) if niftyindices.com is down; the real universe is NIFTY 100
+_FALLBACK_UNIVERSE = (
     "ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE "
     "BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM "
     "HCLTECH HDFCBANK HDFCLIFE HEROMOTOCO HINDALCO HINDUNILVR ICICIBANK INDUSINDBK "
@@ -81,19 +83,19 @@ def _http_get(url: str, retries: int = 3, timeout: int = 30, browser_headers: bo
 # Universe
 # ---------------------------------------------------------------------------
 def load_universe(refresh: bool = False) -> pd.DataFrame:
-    """NIFTY 50 constituents with industry (used for sector dummies)."""
+    """NIFTY 100 constituents with industry (used for sector dummies / sector indices)."""
     path = C.RAW_DIR / "universe.parquet"
     if path.exists() and not refresh:
         return pd.read_parquet(path)
     try:
-        raw = _http_get(C.NIFTY50_URL)
+        raw = _http_get(C.UNIVERSE_URL)
         uni = pd.read_csv(io.BytesIO(raw))
         uni = uni.rename(columns={"Company Name": "company", "Industry": "industry", "Symbol": "symbol"})
         uni = uni[["symbol", "company", "industry"]]
     except Exception as exc:  # pragma: no cover - network fallback
         print(f"[universe] niftyindices.com unavailable ({exc}); using static list")
-        uni = pd.DataFrame({"symbol": _FALLBACK_NIFTY50, "company": _FALLBACK_NIFTY50, "industry": "Unknown"})
-    uni["ticker"] = uni["symbol"] + ".NS"
+        uni = pd.DataFrame({"symbol": _FALLBACK_UNIVERSE, "company": _FALLBACK_UNIVERSE, "industry": "Unknown"})
+    uni["ticker"] = uni["symbol"]  # table key = current NSE symbol
     uni.to_parquet(path, index=False)
     return uni
 
@@ -189,21 +191,6 @@ def _download_fred() -> pd.DataFrame:
 # NSE archives: one file per trading day, cached individually so that a
 # re-run never downloads the same day twice (incremental by construction).
 # ---------------------------------------------------------------------------
-def _parse_delivery(raw: bytes, day: pd.Timestamp) -> pd.DataFrame:
-    rows = []
-    for line in raw.decode("latin-1").splitlines():
-        parts = line.strip().split(",")
-        # data rows: 20,<sr>,<symbol>,<series>,<traded qty>,<deliverable qty>,<% deliverable>
-        if len(parts) == 7 and parts[0] == "20":
-            rows.append(parts[2:])
-    df = pd.DataFrame(rows, columns=["symbol", "series", "traded_qty", "deliv_qty", "deliv_pct"])
-    df = df[df.series == "EQ"].drop(columns="series")
-    for c in ("traded_qty", "deliv_qty", "deliv_pct"):
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    df.insert(0, "Date", day)
-    return df
-
-
 _FII_ROWS = {
     "INDEX FUTURES": "idx_fut",
     "INDEX OPTIONS": "idx_opt",
@@ -228,10 +215,6 @@ def _parse_fii(raw: bytes, day: pd.Timestamp) -> pd.DataFrame:
 
 _NSE_DATASETS = {
     # name: (url builder, parser)
-    "delivery": (
-        lambda d: f"{C.NSE_ARCHIVE}/archives/equities/mto/MTO_{d:%d%m%Y}.DAT",
-        _parse_delivery,
-    ),
     "fii": (
         lambda d: f"{C.NSE_ARCHIVE}/content/fo/fii_stats_{d:%d-%b-%Y}.xls",
         _parse_fii,
@@ -294,9 +277,11 @@ def update_nse(dataset: str, trading_days: pd.DatetimeIndex) -> pd.DataFrame:
 class DataRepository:
     """Loads all raw tables either from the internet (incrementally) or disk.
 
-    regime="download": update every source from its API/archive, then save.
-    regime="file":     only read the parquet files already in ``data/raw``
-                       (e.g. a snapshot downloaded from Google Drive).
+    regime="download": update every source (HF files changed since last run,
+                       new Yahoo/FII days, FRED), then save to data/raw.
+    regime="file":     only read the parquet files already in ``data/raw``.
+
+    ``indexes`` = NSE indices + global series, Ticker = readable name (nifty50, sp500, ...).
     """
 
     TABLES = ("universe", "stocks", "indexes", "fred", "nse_delivery", "nse_fii")
@@ -307,13 +292,17 @@ class DataRepository:
 
     def update(self) -> "DataRepository":
         self.universe = load_universe(refresh=True)
-        self.indexes = update_yahoo("indexes", list(C.INDEX_TICKERS))
-        self.stocks = update_yahoo("stocks", self.universe.ticker.tolist())
+        hf.sync()  # incremental: only changed dataset files
+        self.stocks = hf.stock_prices(self.universe.ticker.tolist())
+        _write(self.stocks, "stocks")
+        self.nse_delivery = hf.delivery()
+        _write(self.nse_delivery, "nse_delivery")
+        names = {**C.NSE_INDEXES, **C.YAHOO_GLOBAL}
+        raw_idx = update_yahoo("indexes_yahoo", list(names))
+        self.indexes = raw_idx.assign(Ticker=raw_idx.Ticker.map(names))
+        _write(self.indexes, "indexes")
         self.fred = update_fred()
-        # NSE trading calendar = dates on which the NIFTY 50 index traded
-        days = pd.DatetimeIndex(sorted(self.indexes.loc[self.indexes.Ticker == "^NSEI", "Date"].unique()))
-        self.nse_delivery = update_nse("delivery", days)
-        self.nse_fii = update_nse("fii", days)
+        self.nse_fii = update_nse("fii", self.trading_days())
         return self
 
     def load(self) -> "DataRepository":
@@ -327,11 +316,16 @@ class DataRepository:
             setattr(self, name, df)
         return self
 
+    def trading_days(self) -> pd.DatetimeIndex:
+        """NSE trading calendar = dates with NSE bhavcopy prices."""
+        return pd.DatetimeIndex(sorted(self.stocks.Date.unique()))
+
     def summary(self) -> pd.DataFrame:
         rows = []
         for name in self.TABLES:
             df = getattr(self, name)
             dates = df["Date"] if "Date" in df else pd.Series(dtype="datetime64[ns]")
             rows.append({"table": name, "rows": len(df), "cols": df.shape[1],
+                         "tickers": df.Ticker.nunique() if "Ticker" in df else None,
                          "from": dates.min(), "to": dates.max()})
         return pd.DataFrame(rows)

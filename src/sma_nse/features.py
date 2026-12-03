@@ -1,6 +1,6 @@
 """Feature engineering: combine every source into ONE modelling table.
 
-Row = (Date, Ticker) for NIFTY 50 stocks.
+Row = (Date, Ticker) for NIFTY 100 stocks.
 
 Timing / look-ahead rules (important for honest backtests):
 * A row dated ``t`` is built only from information available after the NSE
@@ -13,7 +13,7 @@ Timing / look-ahead rules (important for honest backtests):
 
 Feature sets (exported in ``FEATURE_SETS``):
   GROWTH, TECH_INDICATORS, TECH_PATTERNS, CUSTOM_NUMERICAL, DELIVERY, FII,
-  MACRO, CATEGORICAL (-> DUMMIES), TO_PREDICT
+  MACRO, SECTOR, CATEGORICAL (-> DUMMIES), TO_PREDICT
 """
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ def _delivery_features(deliv: pd.DataFrame, symbols: list[str]) -> tuple[pd.Data
     mkt["mkt_traded_qty_ratio20"] = mkt.mkt_traded_qty / mkt.mkt_traded_qty.rolling(20).mean()
     mkt = mkt.drop(columns=["mkt_traded_qty", "mkt_deliv_qty"]).reset_index()
 
-    # Per-stock features (NIFTY 50 only)
+    # Per-stock features (universe stocks only)
     s = d[d.symbol.isin(symbols)].copy()
     gs = s.groupby("symbol")
     roll = lambda col, w, fn: gs[col].transform(lambda x: getattr(x.rolling(w, min_periods=max(2, w // 2)), fn)())
@@ -166,21 +166,21 @@ def _fii_features(fii: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Macro / market features (Yahoo indexes + FRED)
 # ---------------------------------------------------------------------------
-_GLOBAL = {"sp500", "vix", "brent", "gold"}  # close after NSE -> lag 1 day
 
 
 def _macro_features(indexes: pd.DataFrame, fred: pd.DataFrame, calendar: pd.DatetimeIndex) -> pd.DataFrame:
     px = indexes.pivot_table(index="Date", columns="Ticker", values="Adj Close")
-    px = px.rename(columns=C.INDEX_TICKERS).reindex(calendar).ffill()
-    out = pd.DataFrame(index=calendar)
+    px = px.reindex(calendar).ffill()
+    cols = {}
     for name in px.columns:
-        s = px[name].shift(1) if name in _GLOBAL else px[name]
+        s = px[name].shift(1) if name in C.GLOBAL_LAGGED else px[name]  # global closes after NSE
         if name in ("vix", "indiavix"):
-            out[f"{name}_level"] = s
-            out[f"{name}_chg5"] = s / s.shift(5) - 1
+            cols[f"{name}_level"] = s
+            cols[f"{name}_chg5"] = s / s.shift(5) - 1
         else:
             for w in (1, 5, 21, 63):
-                out[f"{name}_growth_{w}d"] = s / s.shift(w)
+                cols[f"{name}_growth_{w}d"] = s / s.shift(w)
+    out = pd.DataFrame(cols, index=calendar)
     nifty = px["nifty50"]
     out["nifty50_close_to_sma200"] = nifty / nifty.rolling(200).mean()
     out["nifty50_volatility_20d"] = nifty.pct_change().rolling(20).std() * np.sqrt(252)
@@ -202,7 +202,6 @@ def _macro_features(indexes: pd.DataFrame, fred: pd.DataFrame, calendar: pd.Date
 # ---------------------------------------------------------------------------
 def build_features(repo: DataRepository) -> pd.DataFrame:
     uni = repo.universe
-    symbols = uni.symbol.tolist()
 
     # 1) per-ticker technical features
     frames = []
@@ -218,16 +217,34 @@ def build_features(repo: DataRepository) -> pd.DataFrame:
     calendar = pd.DatetimeIndex(sorted(df.Date.unique()))
 
     # 2) NSE delivery (per stock + market) 3) FII  4) macro
-    deliv_stock, deliv_mkt = _delivery_features(repo.nse_delivery, symbols)
-    df = df.merge(deliv_stock, on=["Date", "Symbol"], how="left")
+    # delivery rows carry the symbol of that day -> join on raw_symbol (handles renames)
+    deliv_stock, deliv_mkt = _delivery_features(repo.nse_delivery, df.raw_symbol.unique().tolist())
+    deliv_stock = deliv_stock.rename(columns={"Symbol": "raw_symbol"})
+    df = df.merge(deliv_stock, on=["Date", "raw_symbol"], how="left")
     df = df.merge(deliv_mkt, on="Date", how="left")
     df = df.merge(_fii_features(repo.nse_fii), on="Date", how="left")
     df = df.merge(_macro_features(repo.indexes, repo.fred, calendar), on="Date", how="left")
+
+    df = df.copy()  # consolidate after the merges (avoids pandas fragmentation warnings)
 
     # 5) cross-sectional / relative features
     df["rel_strength_21d"] = df.growth_21d / df.nifty50_growth_21d
     df["rel_strength_63d"] = df.growth_63d / df.nifty50_growth_63d
     df["growth_5d_cs_rank"] = df.groupby("Date").growth_5d.rank(pct=True)
+
+    # 5b) sector-relative features: each stock vs its NSE sector index
+    df["sector_index"] = df.industry.map(C.SECTOR_INDEX).fillna(C.DEFAULT_SECTOR_INDEX)
+    for w in (5, 21, 63):
+        sector_growth = pd.Series(np.nan, index=df.index)
+        for name in df.sector_index.unique():
+            col = f"{name}_growth_{w}d"
+            if col in df:
+                m = df.sector_index == name
+                sector_growth[m] = df.loc[m, col]
+        df[f"sector_growth_{w}d"] = sector_growth
+        df[f"rel_sector_{w}d"] = df[f"growth_{w}d"] / sector_growth
+    df["sector_cs_rank_21d"] = df.groupby(["Date", "sector_index"]).growth_21d.rank(pct=True)
+    df = df.drop(columns="sector_index")
     df["growth_future_5d_excess"] = df[C.TARGET_RETURN_COL] / (
         df.groupby("Date")[C.TARGET_RETURN_COL].transform("mean"))
 
@@ -247,6 +264,10 @@ def build_features(repo: DataRepository) -> pd.DataFrame:
     return df.replace([np.inf, -np.inf], np.nan)
 
 
+_MACRO_PREFIXES = tuple(f"{n}_" for n in list(C.NSE_INDEXES.values()) + list(C.YAHOO_GLOBAL.values())) + (
+    "us_", "fed_", "india_")
+
+
 def feature_sets(df: pd.DataFrame) -> dict[str, list[str]]:
     """Named feature groups (as in the lectures)."""
     cols = df.columns
@@ -260,16 +281,15 @@ def feature_sets(df: pd.DataFrame) -> dict[str, list[str]]:
                              "dist_52w_low", "rel_strength_21d", "rel_strength_63d", "growth_5d_cs_rank"],
         "DELIVERY": [c for c in cols if c.startswith(("deliv_", "mkt_deliv", "mkt_traded"))],
         "FII": [c for c in cols if c.startswith("fii_") and c != "fii_idx_fut_net_sign"],
-        "MACRO": [c for c in cols if c.startswith(("nifty50_", "niftybank_", "indiavix_", "sp500_", "vix_",
-                                                   "usdinr_", "brent_", "gold_", "us_", "fed_", "india_"))
-                  and c != "indiavix_regime"],
+        "MACRO": [c for c in cols if c.startswith(_MACRO_PREFIXES)],
+        "SECTOR": [c for c in cols if c.startswith(("sector_", "rel_sector_"))],
         "CATEGORICAL": CATEGORICAL,
         "TO_PREDICT": [C.TARGET_COL, C.TARGET_RETURN_COL, "growth_future_5d_excess"],
     }
-    for k in ("DELIVERY", "FII", "MACRO"):  # binned versions are categorical, not numeric
+    for k in ("DELIVERY", "FII", "MACRO", "SECTOR"):  # binned versions are categorical, not numeric
         sets[k] = [c for c in sets[k] if c not in CATEGORICAL]
     sets["NUMERICAL"] = [c for k in ("GROWTH", "TECH_INDICATORS", "TECH_PATTERNS", "CUSTOM_NUMERICAL",
-                                     "DELIVERY", "FII", "MACRO") for c in sets[k]]
+                                     "DELIVERY", "FII", "MACRO", "SECTOR") for c in sets[k]]
     return sets
 
 

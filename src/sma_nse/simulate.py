@@ -11,7 +11,7 @@
    probability-weighted sizing and a market-regime filter.
 
 3. Performance metrics: CAGR, Sharpe, Sortino, max drawdown, win rate,
-   exposure, versus the NIFTY 50 buy-and-hold benchmark.
+   exposure, versus the NIFTY 50 index buy-and-hold benchmark.
 """
 from __future__ import annotations
 
@@ -80,8 +80,8 @@ class StrategyConfig:
     name: str
     pred_col: str = "pred_ens"
     threshold: float = 0.55           # minimum probability to consider a trade
-    max_positions: int = 5            # concurrent positions
-    max_new_per_day: int = 2
+    max_positions: int = C.MAX_POSITIONS  # concurrent positions
+    max_new_per_day: int = C.MAX_NEW_PER_DAY
     stop_loss: float | None = None    # e.g. 0.05 -> exit at -5% (intraday low touch)
     take_profit: float | None = None  # e.g. 0.08
     prob_sizing: bool = False         # scale position by (p - thr) confidence
@@ -204,7 +204,7 @@ def performance(equity: pd.Series, trades: pd.DataFrame | None = None) -> dict:
 
 
 def benchmark_equity(indexes: pd.DataFrame, start: str, end: str | None = None,
-                     capital: float = C.INITIAL_CAPITAL, ticker: str = "^NSEI") -> pd.Series:
+                     capital: float = C.INITIAL_CAPITAL, ticker: str = "nifty50") -> pd.Series:
     s = indexes[indexes.Ticker == ticker].set_index("Date")["Adj Close"].loc[start:end]
     return (capital * s / s.iloc[0]).rename("NIFTY50 buy&hold")
 
@@ -215,7 +215,7 @@ DEFAULT_STRATEGIES = [
     StrategyConfig("S2_ens_stop_tp", stop_loss=0.05, take_profit=0.08),
     StrategyConfig("S3_ens_prob_sizing_stop", stop_loss=0.05, prob_sizing=True),
     StrategyConfig("S4_ens_bull_regime_stop", stop_loss=0.05, regime_filter="bull"),
-    StrategyConfig("S5_ens_top1_concentrated", max_positions=3, max_new_per_day=1, stop_loss=0.05),
+    StrategyConfig("S5_ens_concentrated", max_positions=3, max_new_per_day=1, stop_loss=0.05),
     StrategyConfig("S6_rf_basic", pred_col="pred_rf"),
     StrategyConfig("S7_mlp_basic", pred_col="pred_mlp"),
     StrategyConfig("S8_rf_stop_tp", pred_col="pred_rf", stop_loss=0.05, take_profit=0.08),

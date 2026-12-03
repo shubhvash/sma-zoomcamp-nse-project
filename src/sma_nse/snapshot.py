@@ -3,9 +3,13 @@
     uv run python -m sma_nse.snapshot make           # -> data/snapshot/sma_nse_snapshot.zip
     uv run python -m sma_nse.snapshot fetch [URL]    # download + unpack into data/
 
-The zip holds data/raw (all source tables), data/models and data/outputs.
-Upload it to Google Drive ("anyone with the link can view") and put the link
-in SNAPSHOT_URL below / the SMA_NSE_SNAPSHOT_URL environment variable.
+The zip holds data/raw (all source tables), data/models and data/outputs, so a
+second machine (or Colab with a private Drive link) can run the file regime
+without downloading. Set SMA_NSE_SNAPSHOT_URL to fetch it automatically.
+
+Keep the snapshot private: the raw tables are derived from NSE files via the
+Hugging Face dataset tejhq/indian-markets, licensed for personal and research
+use only. Anyone else recreates the data with ``uv run sma-nse --regime download``.
 """
 from __future__ import annotations
 

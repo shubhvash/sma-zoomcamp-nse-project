@@ -1,7 +1,7 @@
 [project]
 name = "sma-nse"
 version = "0.1.0"
-description = "End-to-end ML trading strategy for NIFTY 50 stocks using NSE delivery and FII derivatives data"
+description = "End-to-end ML trading strategy for NIFTY 100 stocks (NSE India) using NSE bhavcopy, delivery and FII derivatives data"
 requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",

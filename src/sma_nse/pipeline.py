@@ -139,8 +139,9 @@ def run(regime: str = "file", train: bool = True, rebuild_features: bool = True,
             curves_all[period] = curves
             trades_all.update({(period, k): v for k, v in tr.items()})
         sm = pd.concat(metrics_all, ignore_index=True)
-        # the "best" strategy is chosen on the VALID period only (highest Sharpe)
-        cand = sm[(sm.period == "valid") & (sm.strategy != "NIFTY50 buy&hold")]
+        # the "best" strategy is chosen on the VALID period only (highest Sharpe, min. trade count)
+        # only strategies with enough valid trades to be judged (Sharpe of a handful of trades is noise)
+        cand = sm[(sm.period == "valid") & (sm.strategy != "NIFTY50 buy&hold") & (sm.trades >= C.MIN_VALID_TRADES)]
         best = cand.sort_values("sharpe", ascending=False).strategy.iloc[0]
         sm["chosen_on_valid"] = sm.strategy == best
         res.strategy_metrics = sm
@@ -186,7 +187,7 @@ def persist_outputs(res: PipelineResult) -> None:
 
 
 def cli() -> None:
-    ap = argparse.ArgumentParser(description="NSE NIFTY-50 weekly ML trading pipeline")
+    ap = argparse.ArgumentParser(description="NSE NIFTY 100 weekly ML trading pipeline")
     ap.add_argument("--regime", choices=["download", "file"], default="file",
                     help="download = update data from APIs/archives; file = use data/raw parquet files")
     ap.add_argument("--no-train", action="store_true", help="reuse saved models (daily inference)")

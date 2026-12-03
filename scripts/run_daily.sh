@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Daily job: incremental data update + predictions with the saved models.
-# Retrains the models on Saturdays. Intended for cron, e.g. (IST, after NSE
-# publishes the delivery/FII files ~18:30):
-#   30 19 * * 1-5 /path/to/sma-zoomcamp-nse-project/scripts/run_daily.sh
+# Retrains the models on Saturdays. Intended for cron, e.g. (IST, after the
+# Hugging Face dataset is updated with the day's NSE files, ~19:00-22:00):
+#   30 22 * * 1-5 /path/to/sma-zoomcamp-nse-project/scripts/run_daily.sh
 #   0  10 * * 6   /path/to/sma-zoomcamp-nse-project/scripts/run_daily.sh --retrain
 set -euo pipefail
 cd "$(dirname "$0")/.."

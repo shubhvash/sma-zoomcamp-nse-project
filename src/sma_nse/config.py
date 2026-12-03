@@ -27,30 +27,60 @@ for _d in (RAW_DIR, CACHE_DIR, PROCESSED_DIR, MODELS_DIR, OUTPUT_DIR):
 # Dates. Price history starts earlier than the NSE alternative data so that
 # long-window indicators (252-day) are warmed up by 2015.
 # ---------------------------------------------------------------------------
-PRICE_START = "2013-01-01"
-NSE_DATA_START = "2015-01-01"   # NSE delivery + FII archives are reliable from here
-MODEL_START = "2015-06-01"      # first date used for modelling (after warm-up)
+PRICE_START = "2014-01-01"      # prices from 2014 so 252-day indicators are warm by mid-2015
+NSE_DATA_START = "2015-01-01"   # NSE FII archive (and delivery) used from here
+MODEL_START = "2015-06-01"      # first modelling date (after the warm-up)
 TRAIN_END = "2022-12-31"        # train:  MODEL_START .. TRAIN_END
 VALID_END = "2024-12-31"        # valid:  TRAIN_END .. VALID_END (tuning / rules)
                                 # test:   VALID_END .. today (never used for choices)
 
 # ---------------------------------------------------------------------------
-# Universe: NIFTY 50 constituents (downloaded from niftyindices.com, with
-# a static fallback). Yahoo symbols are NSE symbols + ".NS".
+# Universe: NIFTY 100 constituents (NIFTY 50 + NIFTY Next 50), downloaded
+# from niftyindices.com. Stock prices + delivery come from the Hugging Face
+# dataset tejhq/indian-markets (official NSE bhavcopy, back-adjusted).
 # ---------------------------------------------------------------------------
-NIFTY50_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv"
+UNIVERSE_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv"
 
-# Market-wide series from Yahoo Finance (same provider as the lectures).
-INDEX_TICKERS = {
+# Hugging Face dataset (public, no key): https://huggingface.co/datasets/tejhq/indian-markets
+# Data licence: free for personal and research use (derived from NSE/BSE public files).
+HF_DATASET = "tejhq/indian-markets"
+HF_API = f"https://huggingface.co/api/datasets/{HF_DATASET}"
+HF_FILES = f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main"
+HF_FIRST_YEAR = 2014
+
+# NSE indices from Yahoo Finance (the HF dataset covers equities only): ticker -> feature name
+NSE_INDEXES = {
     "^NSEI": "nifty50",
     "^NSEBANK": "niftybank",
     "^INDIAVIX": "indiavix",
+    "^NSMIDCP": "niftynext50",
+    "^CNX100": "nifty100",
+    "^CRSLDX": "nifty500",
+    "^CNXIT": "niftyit",
+    "^CNXPHARMA": "niftypharma",
+    "^CNXAUTO": "niftyauto",
+    "^CNXMETAL": "niftymetal",
+    "^CNXFMCG": "niftyfmcg",
+    "^CNXREALTY": "niftyrealty",
+    "^CNXPSUBANK": "niftypsubank",
+    "NIFTY_FIN_SERVICE.NS": "niftyfinsvc",
+    "^CNXENERGY": "niftyenergy",
+    "^CNXINFRA": "niftyinfra",
+    "^CNXCONSUM": "niftyconsumption",
+    "^CNXPSE": "niftypse",
+    "^CNXMNC": "niftymnc",
+}
+
+# Global series from Yahoo Finance (lecture data source).
+# They close after NSE, so features lag them by one day.
+YAHOO_GLOBAL = {
     "^GSPC": "sp500",
     "^VIX": "vix",
     "INR=X": "usdinr",
     "BZ=F": "brent",
     "GC=F": "gold",
 }
+GLOBAL_LAGGED = {"sp500", "vix", "brent", "gold"}
 
 # FRED series (lecture data source). Downloaded as CSV, no API key needed.
 FRED_SERIES = {
@@ -60,6 +90,26 @@ FRED_SERIES = {
     "INDIRLTLT01STM": "india_10y_yield",     # monthly
 }
 
+# niftyindices "Industry" -> sector index used for sector-relative features
+SECTOR_INDEX = {
+    "Information Technology": "niftyit",
+    "Healthcare": "niftypharma",
+    "Automobile and Auto Components": "niftyauto",
+    "Metals & Mining": "niftymetal",
+    "Fast Moving Consumer Goods": "niftyfmcg",
+    "Realty": "niftyrealty",
+    "Financial Services": "niftyfinsvc",
+    "Oil Gas & Consumable Fuels": "niftyenergy",
+    "Power": "niftyenergy",
+    "Capital Goods": "niftyinfra",
+    "Construction": "niftyinfra",
+    "Construction Materials": "niftyinfra",
+    "Telecommunication": "niftyinfra",
+    "Consumer Services": "niftyconsumption",
+    "Consumer Durables": "niftyconsumption",
+}
+DEFAULT_SECTOR_INDEX = "nifty500"
+
 # ---------------------------------------------------------------------------
 # Prediction target and trading constants.
 # ---------------------------------------------------------------------------
@@ -68,6 +118,9 @@ TARGET_COL = "is_positive_growth_5d_future"
 TARGET_RETURN_COL = "growth_future_5d"
 
 INITIAL_CAPITAL = 1_000_000      # INR
+MAX_POSITIONS = 10               # concurrent positions (universe: 100 stocks)
+MAX_NEW_PER_DAY = 4
+MIN_VALID_TRADES = 50            # a strategy needs >= 50 valid-period trades to be selectable
 # Indian delivery trading costs: STT 0.1% each side + brokerage/exchange/GST/
 # stamp duty. 0.15% per side (0.30% round trip) is a conservative estimate.
 COST_PER_SIDE = 0.0015

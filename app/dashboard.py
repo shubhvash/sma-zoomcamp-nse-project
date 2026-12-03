@@ -14,7 +14,7 @@ import streamlit as st
 
 API = os.environ.get("API_URL", "http://localhost:8000")
 
-st.set_page_config(page_title="NIFTY-50 ML trading", layout="wide")
+st.set_page_config(page_title="NIFTY 100 ML trading", layout="wide")
 
 
 @st.cache_data(ttl=300)
@@ -32,7 +32,7 @@ except requests.RequestException as exc:
     st.stop()
 
 info = health.get("run_info") or {}
-st.title("NIFTY-50 weekly ML trading")
+st.title("NIFTY 100 weekly ML trading")
 st.caption(f"Last data date: **{info.get('last_data_date', '?')}**, pipeline run at {info.get('run_at', '?')}. "
            "Signals are decided after the NSE close and executed at the next open; holding period 5 trading days.")
 
